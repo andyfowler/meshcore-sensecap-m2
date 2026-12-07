@@ -6,6 +6,8 @@ It serves the same openHop modem protocol on TCP port 5055 (localhost only), so 
 
 Tested with openHop Repeater 1.1.4 and openhop_core 1.1.3 on the US MeshCore preset (910.525 MHz, 62.5 kHz, SF7, CR 4/5): receives, transmits, and repeats, on four units, two of them working rooftop repeaters.
 
+With `-b eu868` it also runs in the EU 863 to 870 MHz band. Tested with openHop Repeater 1.1.5 and openhop_core 1.1.4 on the EU/UK narrow preset (869.618 MHz, 62.5 kHz, SF8, CR 4/8) on one RAK2287 EU868: receives, transmits, and repeats.
+
 ## What differs from m2modem 0.1
 
 - **Board:** SPI device is an option (`-d`, default `/dev/spidev0.0`); reset through a script (`-R`), supplied here for the RAK Pi HAT (GPIO 17 and 25, active high); only radio A is driven.
@@ -38,7 +40,7 @@ Enable SPI (`dtparam=spi=on`), put the user in groups `spi` and `gpio`, and **at
 ~/m2modem/m2modem_rak2287 -R ~/m2modem/reset_concentrator.sh -P 27
 ```
 
-Options: `-d` SPI device, `-R` reset script, `-P` power cap in dBm (12 to 27), `-p` TCP port, `-n` receive only, and `-v` verbose. Under systemd, run the reset script with `--hold` in `ExecStopPost` so the concentrator is held in reset while the daemon is down.
+Options: `-b` band (`us915`, the default, or `eu868`), `-d` SPI device, `-R` reset script, `-P` power cap in dBm (12 to 27), `-p` TCP port, `-n` receive only, and `-v` verbose. Under systemd, run the reset script with `--hold` in `ExecStopPost` so the concentrator is held in reset while the daemon is down.
 
 Optional knob files, read while running: `/etc/m2modem/rx_knobs` (`agcfix=0|1`, `watch=0|1|2`, `inflight=0|1`) and `/etc/m2modem/tx_knobs` (`mq=0|1`, `cap=N`). With no file the defaults apply.
 
@@ -47,7 +49,8 @@ Optional knob files, read while running: `/etc/m2modem/rx_knobs` (`agcfix=0|1`, 
 - Absolute transmit power was matched against the HAL's table at one receiver, not measured with a power meter.
 - Raw RSSI has no front-end offset applied; compare SNR, or levels on the same unit.
 - CAD thresholds are Semtech's SF7 example values; they were not tuned for 62.5 kHz.
-- Only the US 902 to 928 MHz table is included.
+- The band (`-b`) sets the accepted frequency range, the SX1250 image calibration, and the start-up preset. The board's RF filters must match: use a RAK2287 EU868 with `-b eu868`.
+- With `-b eu868` the transmit table is derived, not measured: RAK's EU868 gain table needs a 1 to 2 steps lower SX1250 power index than the US915 table for the same output, and that difference is taken off the measured US drive levels. Absolute power at 868 MHz has not been checked with a meter.
 
 ## License
 
