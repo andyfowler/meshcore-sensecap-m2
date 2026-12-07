@@ -8,7 +8,12 @@
  * pass-through), keeps SX1250 radio B in I/Q mode as the SX1302's clock so the front end can be
  * switched, and serves the openHop modem wire protocol on TCP (localhost only).
  *
- *   m2modem_rak2287 [-d spidev] [-R reset_script] [-P max_dbm] [-p port] [-n] [-v]
+ *   m2modem_rak2287 [-b eu868|us915] [-d spidev] [-R reset_script] [-P max_dbm] [-p port] [-n] [-v]
+ *
+ *   -b  frequency band (default us915): us915 accepts 902-928 MHz, eu868 863-870 MHz. Sets the
+ *       SX1250 image calibration range and the start-up preset. The board's RF filters must match
+ *       (RAK2287 US915 vs EU868). eu868 also selects CAL_EU868, a transmit table derived from RAK's
+ *       EU868 gain table (not measured; see CAL).
  *
  *   -d  SPI device of the SX1302 (default /dev/spidev0.0, as RAK's gateway images use)
  *   -R  concentrator reset script; run with no argument at start (reset and release) and with
@@ -272,7 +277,9 @@ static uint16_t device_errors(void) { uint8_t o[3] = {0}; if (cmd_r(0x17, NULL, 
 static uint8_t preamble_for_sf(uint8_t sf) { return sf <= 8 ? 32 : 16; }
 static int preamble_explicit = 0;           /* 1 = the client's last config carried a preamble */
 static struct { uint32_t freq, bw; uint8_t sf, cr; int8_t power; uint16_t sync; uint8_t preamble; } cfg =
-    { 910525000, 62500, 7, 5, 12, 0x12, 32 };    /* 32 = preamble_for_sf(7) */
+    { 910525000, 62500, 7, 5, 12, 0x12, 32 };    /* US preset; 32 = preamble_for_sf(7) */
+/* Band (-b): accepted frequency range and SX1250 CalibrateImage arguments (SX126x datasheet 9.2.1). */
+static struct { const char *name; uint32_t lo, hi; uint8_t img1, img2; } band = { "us915", 902000000U, 928000000U, 0xE1, 0xE9 };
 static struct { uint8_t sym_code, peak, min; } cad = { 0x01, 22, 10 };
 
 /* Front-end control through the SX1302. Only works while the SX1302 core is clocked (radio B in
@@ -305,8 +312,18 @@ static int fe_tx(void) {
  * cannot go higher. 0.1 and 0.2 assumed drive = power index - 4, which measured 3.6 dB low at 12 dBm.
  * A request is rounded down to the nearest entry and limited by -P; a request below 12 uses the 12
  * dBm entry, and the reply reports the power actually used. */
-static const struct { int8_t target; int8_t drive; uint8_t pa; } CAL[] = {
+typedef struct { int8_t target; int8_t drive; uint8_t pa; } cal_t;
+static const cal_t CAL[] = {
     {12, 5, 1}, {15, 9, 1}, {18, 11, 1}, {21, 15, 1}, {24, 18, 1}, {27, 22, 1}};
+/* CAL_EU868 (-b eu868): NOT measured. RAK's RAK2287 EU868 table (rak_common_for_gateway,
+ * global_conf.eu_863_870.json) reaches the same rf_power with a lower SX1250 power index than the US915
+ * table: 2 lower at 12, 15, 18, and 21 dBm, 1 lower at 24 dBm, equal at 27 dBm. That difference is taken
+ * off the measured US drive levels above (1 index step = 1 dB of drive). Same targets, so -P is unchanged. */
+static const cal_t CAL_EU868[] = {
+    {12, 3, 1}, {15, 7, 1}, {18, 9, 1}, {21, 13, 1}, {24, 17, 1}, {27, 22, 1}};
+static const cal_t *cal = CAL;              /* table for the band; -b eu868 selects CAL_EU868 */
+#define CAL_N 6
+_Static_assert(sizeof CAL / sizeof CAL[0] == CAL_N && sizeof CAL_EU868 / sizeof CAL_EU868[0] == CAL_N, "CAL tables must match CAL_N");
 #define CAL_MAX_DBM 27
 #ifdef M2_TEST_DRIVE
 #define TESTTAG " (TEST: SX1250 drive, not calibrated dBm)"
@@ -337,10 +354,10 @@ static int power_lookup(int want) {
     }
 #endif
     if (want > max_power) want = max_power;
-    if (want < CAL[0].target) LOG("requested %d dBm is below the calibrated range; using %d dBm", want, CAL[0].target);
-    int i = 0, n = sizeof CAL / sizeof CAL[0];
-    while (i + 1 < n && CAL[i + 1].target <= want) i++;
-    tx_pa_gain = CAL[i].pa; tx_drive = CAL[i].drive; tx_power_eff = CAL[i].target;
+    if (want < cal[0].target) LOG("requested %d dBm is below the calibrated range; using %d dBm", want, cal[0].target);
+    int i = 0, n = CAL_N;
+    while (i + 1 < n && cal[i + 1].target <= want) i++;
+    tx_pa_gain = cal[i].pa; tx_drive = cal[i].drive; tx_power_eff = cal[i].target;
     return 0;
 }
 
@@ -399,7 +416,7 @@ static int first_config = 1;
 static int radio_apply_config(void) {
     int bwc = bw_code(cfg.bw);
     if (bwc < 0 || cfg.sf < 5 || cfg.sf > 12 || cfg.cr < 5 || cfg.cr > 8) return -1;
-    if (cfg.freq < 902000000U || cfg.freq > 928000000U) return -1;     /* US band only */
+    if (cfg.freq < band.lo || cfg.freq > band.hi) return -1;            /* configured band only (-b) */
     standby();
     uint8_t a[8];
     a[0] = 0x01; cmd_w(0x8A, a, 1);                                         /* LoRa */
@@ -410,7 +427,7 @@ static int radio_apply_config(void) {
        fatal (as in the HAL); afterwards only a 0 -> 1 change counts, and an already-set flag is
        logged as "cannot tell". */
     uint16_t de0 = device_errors();
-    a[0] = 0xE1; a[1] = 0xE9; cmd_w(0x98, a, 2); msleep(10);                 /* image cal 902-928 */
+    a[0] = band.img1; a[1] = band.img2; cmd_w(0x98, a, 2); msleep(10);       /* image cal for band */
     uint16_t de = device_errors();
     if (de0 == 0xFFFF || de == 0xFFFF) { LOG("device errors could not be read"); return -1; }
     if (de & 0x0010) {
@@ -441,8 +458,8 @@ static int radio_apply_config(void) {
     reg_w(0x08AC, 0x96);                                                     /* RX boosted gain */
     apply_agcfix();
     floor_reset = 1;
-    LOG("radio config: %.3f MHz BW%u SF%u CR4/%u, TX %d dBm by calibration table (PA %d, SX1250 drive %d dBm)%s, sync 0x%04x, preamble %u (%s), ldro %d",
-        cfg.freq / 1e6, cfg.bw, cfg.sf, cfg.cr, tx_power_eff, tx_pa_gain, tx_drive,
+    LOG("radio config: %.3f MHz BW%u SF%u CR4/%u, TX %d dBm by %s calibration table (PA %d, SX1250 drive %d dBm)%s, sync 0x%04x, preamble %u (%s), ldro %d",
+        cfg.freq / 1e6, cfg.bw, cfg.sf, cfg.cr, tx_power_eff, band.name, tx_pa_gain, tx_drive,
         rx_only ? " [receive only]" : "", sw, cfg.preamble,
         preamble_explicit ? "set by client" : "default for this SF", ldro_needed());
     return 0;
@@ -823,11 +840,18 @@ static void on_sig(int s) { (void)s; stop = 1; }
 int main(int argc, char **argv) {
     int port = 5055, opt;
 #ifdef M2_TEST_DRIVE
-    while ((opt = getopt(argc, argv, "d:R:P:p:nvTA:F:O:")) != -1) {
+    while ((opt = getopt(argc, argv, "b:d:R:P:p:nvTA:F:O:")) != -1) {
 #else
-    while ((opt = getopt(argc, argv, "d:R:P:p:nv")) != -1) {
+    while ((opt = getopt(argc, argv, "b:d:R:P:p:nv")) != -1) {
 #endif
         switch (opt) {
+        case 'b':
+            if (!strcmp(optarg, "us915")) { band.name = "us915"; band.lo = 902000000U; band.hi = 928000000U; band.img1 = 0xE1; band.img2 = 0xE9;
+                cfg.freq = 910525000; cfg.sf = 7; cfg.cr = 5; cfg.preamble = preamble_for_sf(7); cal = CAL; }
+            else if (!strcmp(optarg, "eu868")) { band.name = "eu868"; band.lo = 863000000U; band.hi = 870000000U; band.img1 = 0xD7; band.img2 = 0xDB;
+                cfg.freq = 869618000; cfg.sf = 8; cfg.cr = 8; cfg.preamble = preamble_for_sf(8); cal = CAL_EU868; }  /* EU narrow preset */
+            else { fprintf(stderr, "-b must be eu868 or us915\n"); return 2; }
+            break;
         case 'd': spi_path = optarg; break;
         case 'R': reset_script = optarg; break;
         case 'P': max_power = atoi(optarg); break;
@@ -841,7 +865,7 @@ int main(int argc, char **argv) {
         case 'F': test_fault = atoi(optarg); break;
 #endif
         default:
-            fprintf(stderr, "usage: %s [-d spidev] [-R reset_script] [-P 12..27] [-p port] [-n] [-v]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-b eu868|us915] [-d spidev] [-R reset_script] [-P 12..27] [-p port] [-n] [-v]\n", argv[0]);
             return 2;
         }
     }
@@ -854,7 +878,7 @@ int main(int argc, char **argv) {
       sigaction(SIGHUP, &sa, NULL); sigaction(SIGQUIT, &sa, NULL);
       signal(SIGPIPE, SIG_IGN); }
     t_start = now_ms();
-    LOG("%s: SPI %s, reset %s, TX cap %d dBm%s", VERSION, spi_path, reset_script, max_power, rx_only ? ", RECEIVE ONLY" : "");
+    LOG("%s: band %s, SPI %s, reset %s, TX cap %d dBm%s", VERSION, band.name, spi_path, reset_script, max_power, rx_only ? ", RECEIVE ONLY" : "");
 
     if (run_reset("") != 0) die("concentrator reset failed");
     if (lgw_connect(LGW_COM_SPI, spi_path) != LGW_REG_SUCCESS) die("SX1302 connect failed on %s", spi_path);
