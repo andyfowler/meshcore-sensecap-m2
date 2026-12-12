@@ -1,0 +1,40 @@
+diff --git a/repeater/data_acquisition/mqtt_handler.py b/repeater/data_acquisition/mqtt_handler.py
+index 259edb2..6cb0b9b 100644
+--- a/repeater/data_acquisition/mqtt_handler.py
++++ b/repeater/data_acquisition/mqtt_handler.py
+@@ -256,6 +256,8 @@ class _BrokerConnection:
+             self.client = mqtt.Client(**client_kwargs)
+         if hasattr(self.client, "on_pre_connect"):
+             self.client.on_pre_connect = self._on_pre_connect
++        else:
++            self._refresh_credentials_on_reconnect()
+         self.client.on_connect = self._on_connect
+         self.client.on_disconnect = self._on_disconnect
+ 
+@@ -385,6 +387,26 @@ class _BrokerConnection:
+         if self.use_jwt_auth:
+             self._set_credentials()
+ 
++    def _refresh_credentials_on_reconnect(self):
++        """Give paho-mqtt 1.x the on_pre_connect hook it lacks.
++
++        After a dropped connection, paho's loop thread reconnects on its own
++        through client.reconnect(). Without this it resends the JWT from the
++        first connect, which a JWT broker refuses (rc=5) once the token has
++        expired, and openHop's own fresh-token reconnect never runs: each
++        refusal re-arms its timer for longer than paho waits between retries.
++        """
++        paho_reconnect = self.client.reconnect
++
++        def reconnect(*args, **kwargs):
++            try:
++                self._on_pre_connect(self.client, None)
++            except Exception as e:
++                logger.warning(f"Could not refresh credentials for {self.broker['name']}: {e}")
++            return paho_reconnect(*args, **kwargs)
++
++        self.client.reconnect = reconnect
++
+     def _on_disconnect(self, client, userdata, rc, *extra):
+         """MQTT disconnection callback"""
+         # Callback API v2 passes: (client, userdata, disconnect_flags, reason_code, properties)

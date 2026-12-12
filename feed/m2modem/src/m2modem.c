@@ -96,11 +96,13 @@ static int max_power = 27;   /* dBm cap at the connector (-P to lower it); top o
 static void fe_rx(void) { lgw_reg_w(reg_pa_en, 0); lgw_reg_w(reg_lna_en, 1); }
 static void fe_tx(void) { lgw_reg_w(reg_lna_en, 0); lgw_reg_w(reg_pa_en, 1); }
 
-/* Seeed M2 US915 TX gain LUT (rf_power dBm -> FEM pa_gain, SX1250 pwr_idx); SX1250 drive dBm = pwr_idx - 4 */
+/* Seeed M2 US915 TX gain LUT (rf_power dBm -> FEM pa_gain, SX1250 pwr_idx); SX1250 drive dBm = pwr_idx - 4.
+ * The 27 dBm entry is ours: Seeed's has idx 15 (11 dBm drive). Against a repeater 4 km away, 13 dBm drive
+ * measured 1.3 dB and 15 dBm 1.9 dB stronger than 11 dBm, so the FEM amplifier is near saturation there. */
 static const struct { int8_t p; uint8_t pa, idx; } TXLUT[] = {
     {1,0,5},{2,0,6},{3,0,7},{4,0,8},{5,0,9},{6,0,10},{7,0,11},{8,0,12},{9,0,13},{10,0,14},{11,0,15},{12,0,16},
     {13,0,17},{14,0,18},{15,0,19},{16,1,3},{17,1,4},{18,1,5},{19,1,6},{20,1,7},{21,1,8},{22,1,9},{23,1,11},
-    {24,1,12},{25,1,13},{26,1,14},{27,1,15}};
+    {24,1,12},{25,1,13},{26,1,14},{27,1,19}};
 static int tx_pa_gain = 0, tx_drive = 0, tx_power_eff = 0;
 static void power_lookup(int want) {
     if (want > max_power) want = max_power;
